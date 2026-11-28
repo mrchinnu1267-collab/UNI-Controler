@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">UNI Controls Companion</string>
+    <string name="accessibility_service_description">Enables UNI Controls desktop application to simulate keyboard and mouse taps, swipes, and gestures for mobile gaming.</string>
+</resources>

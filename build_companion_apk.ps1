@@ -1,0 +1,24 @@
+$ErrorActionPreference = "Stop"
+$toolsDir = "C:\Users\mrchi\UNI Controler\uni-controls\.tools"
+$companionDir = "C:\Users\mrchi\UNI Controler\uni-controls\android-companion"
+
+$env:JAVA_HOME = Join-Path $toolsDir "jdk-17"
+$env:PATH = "$($env:JAVA_HOME)\bin;$env:PATH"
+$env:ANDROID_HOME = "C:\Users\mrchi\AppData\Local\Android\Sdk"
+$env:ANDROID_SDK_ROOT = "C:\Users\mrchi\AppData\Local\Android\Sdk"
+
+Set-Location $companionDir
+
+Write-Output "Executing gradlew.bat assembleDebug..."
+.\gradlew.bat assembleDebug --stacktrace
+
+$apkPath = Join-Path $companionDir "app\build\outputs\apk\debug\app-debug.apk"
+if (Test-Path $apkPath) {
+    $apk = Get-Item $apkPath
+    Write-Output "SUCCESS: Android Companion APK built successfully!"
+    Write-Output "APK Path: $($apk.FullName)"
+    Write-Output "APK Size: $($apk.Length) bytes"
+    Write-Output "Last Modified: $($apk.LastWriteTime)"
+} else {
+    Write-Error "APK file not found after build."
+}
