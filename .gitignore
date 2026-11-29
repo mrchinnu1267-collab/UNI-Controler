@@ -55,6 +55,15 @@ src-tauri/target_test/
 *.so
 *.dylib
 
+# Certificates, keys and signing credentials
+*.pfx
+*.p12
+*.cer
+*.crt
+*.key
+signing-credentials.json
+.signing/
+
 # Release builds
 dist-release-v0.1.0/
 
