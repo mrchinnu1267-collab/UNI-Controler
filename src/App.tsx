@@ -44,8 +44,6 @@ import { LiveMirrorCanvas } from "./LiveMirrorCanvas";
 import { ScreenViewerWindow } from "./ScreenViewerWindow";
 import { GamingViewerWindow } from "./GamingViewerWindow";
 import { JoystickController } from "./utils/joystickController";
-import { AuthService, type AuthUserProfile } from "./utils/authService";
-import { CloudSyncService } from "./utils/cloudSync";
 import "./App.css";
 
 // ==========================================
@@ -839,307 +837,6 @@ function OnboardingModal({
               </button>
             )}
           </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// ==========================================
-// AUTHENTICATION & USER PROFILE MODAL
-// ==========================================
-
-function AuthModal({
-  isOpen,
-  currentUser,
-  syncStatus,
-  syncMessage,
-  lastSyncTime,
-  onClose,
-  onUserChange,
-  onTriggerSync,
-}: {
-  isOpen: boolean;
-  currentUser: AuthUserProfile | null;
-  syncStatus: "synced" | "syncing" | "offline" | "conflict";
-  syncMessage: string;
-  lastSyncTime: string;
-  onClose: () => void;
-  onUserChange: (user: AuthUserProfile | null) => void;
-  onTriggerSync: () => Promise<void>;
-}) {
-  const [email, setEmail] = useState("");
-  const [otpToken, setOtpToken] = useState("");
-  const [otpSent, setOtpSent] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [statusMessage, setStatusMessage] = useState("");
-  const [isError, setIsError] = useState(false);
-
-  if (!isOpen) return null;
-
-  async function handleSendCode() {
-    if (!email.trim() || !email.includes("@")) {
-      setIsError(true);
-      setStatusMessage("Please enter a valid email address.");
-      return;
-    }
-    setLoading(true);
-    setIsError(false);
-    setStatusMessage("Sending verification code to your email...");
-
-    const res = await AuthService.sendOtp(email);
-    setLoading(false);
-    if (res.success) {
-      setOtpSent(true);
-      setIsError(false);
-      setStatusMessage(res.message);
-    } else {
-      setIsError(true);
-      setStatusMessage(res.message);
-    }
-  }
-
-  async function handleVerifyCode() {
-    if (!otpToken.trim()) {
-      setIsError(true);
-      setStatusMessage("Please enter the verification code.");
-      return;
-    }
-    setLoading(true);
-    setIsError(false);
-    setStatusMessage("Verifying code...");
-
-    const res = await AuthService.verifyOtp(email, otpToken);
-    setLoading(false);
-    if (res.success && res.user) {
-      onUserChange(res.user);
-      setIsError(false);
-      setStatusMessage("Signed in successfully! Restoring HUD settings...");
-      setTimeout(() => {
-        onClose();
-      }, 1200);
-    } else {
-      setIsError(true);
-      setStatusMessage(res.message);
-    }
-  }
-
-  async function handleSignOut() {
-    setLoading(true);
-    await AuthService.signOut();
-    onUserChange(null);
-    setLoading(false);
-    setOtpSent(false);
-    setEmail("");
-    setOtpToken("");
-    setStatusMessage("Signed out. Local configurations remain active.");
-  }
-
-  return (
-    <div className="onboarding-overlay" onClick={onClose}>
-      <div
-        className="onboarding-modal"
-        style={{ maxWidth: 480 }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="onboarding-header">
-          <div>
-            <h2>{currentUser ? "User Profile & Cloud Sync" : "Passwordless Email Sign-In"}</h2>
-            <p>
-              {currentUser
-                ? "Your HUD profiles and keymaps are synced securely to your personal cloud profile."
-                : "No password required. Enter your email to automatically sign in or create an account."}
-            </p>
-          </div>
-          <button className="icon-button" onClick={onClose}>
-            <X size={18} />
-          </button>
-        </div>
-
-        <div className="onboarding-body" style={{ minHeight: "auto", padding: "20px 24px" }}>
-          {currentUser ? (
-            <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: "12px",
-                  padding: "14px",
-                  borderRadius: "10px",
-                  backgroundColor: "#f8fafc",
-                  border: "1px solid #e2e8f0",
-                }}
-              >
-                <div
-                  style={{
-                    width: 44,
-                    height: 44,
-                    borderRadius: "50%",
-                    backgroundColor: "#2563eb",
-                    color: "#fff",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    fontWeight: 700,
-                    fontSize: "18px",
-                  }}
-                >
-                  {currentUser.email.charAt(0).toUpperCase()}
-                </div>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: "11px", color: "#64748b", textTransform: "uppercase", letterSpacing: "0.5px" }}>
-                    Verified Account Email
-                  </div>
-                  <strong style={{ fontSize: "14px", color: "#0f172a", wordBreak: "break-all" }}>
-                    {currentUser.email}
-                  </strong>
-                  <div style={{ fontSize: "11px", color: "#94a3b8", marginTop: "2px" }}>
-                    Account ID: {currentUser.id.slice(0, 16)}...
-                  </div>
-                </div>
-              </div>
-
-              <div
-                style={{
-                  padding: "12px 14px",
-                  borderRadius: "8px",
-                  backgroundColor: syncStatus === "synced" ? "#ecfdf5" : "#f1f5f9",
-                  border: `1px solid ${syncStatus === "synced" ? "#a7f3d0" : "#cbd5e1"}`,
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: "4px",
-                }}
-              >
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                  <span style={{ fontSize: "12px", fontWeight: 600, color: syncStatus === "synced" ? "#065f46" : "#334155" }}>
-                    HUD Cloud Sync: {syncStatus.toUpperCase()}
-                  </span>
-                  <span style={{ fontSize: "11px", color: "#64748b" }}>
-                    {lastSyncTime ? `Last synced: ${new Date(lastSyncTime).toLocaleTimeString()}` : "Active"}
-                  </span>
-                </div>
-                <span style={{ fontSize: "11px", color: "#64748b" }}>
-                  {syncMessage || "All custom keymaps and global game settings are protected."}
-                </span>
-              </div>
-
-              <div style={{ display: "flex", gap: "10px", marginTop: "8px" }}>
-                <button
-                  className="primary-button"
-                  style={{ flex: 1 }}
-                  disabled={loading}
-                  onClick={() => onTriggerSync()}
-                >
-                  <RefreshCw size={14} className={loading ? "spin" : ""} /> Sync Now
-                </button>
-                <button
-                  className="secondary-button"
-                  style={{ color: "#ef4444", borderColor: "#fecaca" }}
-                  disabled={loading}
-                  onClick={handleSignOut}
-                >
-                  Sign Out
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-              {!otpSent ? (
-                <div>
-                  <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "6px" }}>
-                    Email Address
-                  </label>
-                  <input
-                    type="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@example.com"
-                    style={{
-                      width: "100%",
-                      padding: "10px 12px",
-                      borderRadius: "8px",
-                      border: "1px solid #cbd5e1",
-                      fontSize: "13px",
-                      outline: "none",
-                      boxSizing: "border-box",
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") handleSendCode();
-                    }}
-                  />
-                  <p style={{ margin: "6px 0 0", fontSize: "11px", color: "#64748b" }}>
-                    We'll send a secure one-time code to verify your identity. No password needed.
-                  </p>
-                </div>
-              ) : (
-                <div>
-                  <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "6px" }}>
-                    Enter 6-Digit Verification Code
-                  </label>
-                  <input
-                    type="text"
-                    value={otpToken}
-                    maxLength={10}
-                    onChange={(e) => setOtpToken(e.target.value)}
-                    placeholder="Enter code (e.g. 123456)"
-                    style={{
-                      width: "100%",
-                      padding: "10px 12px",
-                      borderRadius: "8px",
-                      border: "1px solid #cbd5e1",
-                      fontSize: "15px",
-                      letterSpacing: "2px",
-                      textAlign: "center",
-                      outline: "none",
-                      boxSizing: "border-box",
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") handleVerifyCode();
-                    }}
-                  />
-                  <div style={{ display: "flex", justifyContent: "space-between", marginTop: "6px" }}>
-                    <span style={{ fontSize: "11px", color: "#64748b" }}>Sent to: {email}</span>
-                    <button
-                      style={{ background: "none", border: "none", color: "#2563eb", fontSize: "11px", cursor: "pointer", padding: 0 }}
-                      onClick={() => setOtpSent(false)}
-                    >
-                      Change email
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {statusMessage && (
-                <div
-                  style={{
-                    padding: "8px 12px",
-                    borderRadius: "6px",
-                    fontSize: "12px",
-                    backgroundColor: isError ? "#fef2f2" : "#f0fdf4",
-                    color: isError ? "#b91c1c" : "#15803d",
-                    border: `1px solid ${isError ? "#fecaca" : "#bbf7d0"}`,
-                  }}
-                >
-                  {statusMessage}
-                </div>
-              )}
-
-              <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", marginTop: "8px" }}>
-                <button className="secondary-button" onClick={onClose}>
-                  Cancel
-                </button>
-                {!otpSent ? (
-                  <button className="primary-button" disabled={loading} onClick={handleSendCode}>
-                    {loading ? "Sending..." : "Continue"}
-                  </button>
-                ) : (
-                  <button className="primary-button" disabled={loading} onClick={handleVerifyCode}>
-                    {loading ? "Verifying..." : "Verify & Sign In"}
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
         </div>
       </div>
     </div>
@@ -4359,7 +4056,7 @@ function App() {
     return <GamingViewerWindow />;
   }
 
-  const [activeSection, setActiveSection] = useState<Section>("Mirroring");
+  const [activeSection, setActiveSection] = useState<Section>("Dashboard");
   const [connection, setConnection] = useState<Connection>("USB");
   const [selectedDevice, setSelectedDevice] = useState<AndroidDevice | null>(null);
   const [forwardActive, setForwardActive] = useState<boolean>(false);
@@ -4396,74 +4093,6 @@ function App() {
   const [globalSettings, setGlobalSettings] = useState<GlobalGameSettings>(() => loadGlobalGameSettings());
   const [detectedApp, setDetectedApp] = useState<string>("com.unicontrols.companion");
   const [lastAutoSwitchedProfile, setLastAutoSwitchedProfile] = useState<string | null>(null);
-
-  // Authentication & Cloud Sync State
-  const [currentUser, setCurrentUser] = useState<AuthUserProfile | null>(() => AuthService.getLocalProfile());
-  const [showAuthModal, setShowAuthModal] = useState<boolean>(false);
-  const [syncStatus, setSyncStatus] = useState<"synced" | "syncing" | "offline" | "conflict">("offline");
-  const [syncMessage, setSyncMessage] = useState<string>("");
-  const [lastSyncTime, setLastSyncTime] = useState<string>("");
-
-  // Initialize auth state and restore cloud backup if authenticated
-  useEffect(() => {
-    let isMounted = true;
-    async function initAuth() {
-      const user = await AuthService.getCurrentUser();
-      if (isMounted) {
-        setCurrentUser(user);
-        if (user) {
-          setSyncStatus("syncing");
-          setSyncMessage("Restoring HUD settings from cloud...");
-          const res = await CloudSyncService.restoreHud();
-          if (isMounted) {
-            if (res.status === "success") {
-              if (res.profiles && res.profiles.length > 0) {
-                setProfiles(res.profiles);
-              }
-              if (res.globalSettings) {
-                setGlobalSettings(res.globalSettings);
-              }
-              setSyncStatus("synced");
-              setSyncMessage("Cloud backup up to date.");
-              setLastSyncTime(res.lastSyncTime);
-            } else {
-              setSyncStatus(res.status === "conflict" ? "conflict" : "offline");
-              setSyncMessage(res.message);
-            }
-          }
-        } else {
-          setSyncStatus("offline");
-          setSyncMessage("Offline / local mode");
-        }
-      }
-    }
-    void initAuth();
-    return () => {
-      isMounted = false;
-    };
-  }, []);
-
-  // Debounced auto-save HUD profiles and settings to Cloud
-  useEffect(() => {
-    if (!currentUser) return;
-    const timer = setTimeout(async () => {
-      setSyncStatus("syncing");
-      const res = await CloudSyncService.backupHud(profiles, globalSettings);
-      if (res.status === "success") {
-        setSyncStatus("synced");
-        setSyncMessage("All changes backed up to cloud.");
-        setLastSyncTime(res.lastSyncTime);
-      } else if (res.status === "conflict") {
-        setSyncStatus("conflict");
-        setSyncMessage("Cloud version conflict detected.");
-      } else {
-        setSyncStatus("offline");
-        setSyncMessage(res.message);
-      }
-    }, 1500);
-
-    return () => clearTimeout(timer);
-  }, [profiles, globalSettings, currentUser]);
 
   useEffect(() => {
     try {
@@ -4912,47 +4541,13 @@ function App() {
               <span className={`status-dot ${selectedDevice ? "ready" : "ready"}`} />
               {selectedDevice ? `${selectedDevice.model || "Device"} Connected` : "Interface ready"}
             </div>
-            {currentUser && (
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: "6px",
-                  fontSize: "11px",
-                  color: syncStatus === "synced" ? "#10b981" : syncStatus === "syncing" ? "#3b82f6" : "#64748b",
-                  backgroundColor: "rgba(255,255,255,0.05)",
-                  padding: "4px 8px",
-                  borderRadius: "6px",
-                  border: "1px solid rgba(255,255,255,0.1)",
-                }}
-                title={syncMessage || "Cloud Backup Status"}
-              >
-                <span
-                  style={{
-                    width: 7,
-                    height: 7,
-                    borderRadius: "50%",
-                    backgroundColor: syncStatus === "synced" ? "#10b981" : syncStatus === "syncing" ? "#3b82f6" : "#f59e0b",
-                    display: "inline-block",
-                  }}
-                />
-                <span>{syncStatus === "synced" ? "Cloud Synced" : syncStatus === "syncing" ? "Syncing..." : "Offline"}</span>
-              </div>
-            )}
             <button className="icon-button" aria-label="Search">
               <Search size={18} />
             </button>
             <button className="icon-button" aria-label="Notifications">
               <Bell size={18} />
             </button>
-            <div
-              className="avatar"
-              style={{ cursor: "pointer", position: "relative" }}
-              title={currentUser ? `Signed in as ${currentUser.email}` : "Click to Sign In with Email"}
-              onClick={() => setShowAuthModal(true)}
-            >
-              {currentUser ? currentUser.email.charAt(0).toUpperCase() : "U"}
-            </div>
+            <div className="avatar">U</div>
           </div>
         </header>
 
@@ -5044,41 +4639,6 @@ function App() {
         selectedDevice={selectedDevice}
         onNavigate={setActiveSection}
       />
-
-      {showAuthModal && (
-        <AuthModal
-          isOpen={showAuthModal}
-          currentUser={currentUser}
-          syncStatus={syncStatus}
-          syncMessage={syncMessage}
-          lastSyncTime={lastSyncTime}
-          onClose={() => setShowAuthModal(false)}
-          onUserChange={(user) => {
-            setCurrentUser(user);
-          }}
-          onTriggerSync={async () => {
-            if (!currentUser) return;
-            setSyncStatus("syncing");
-            setSyncMessage("Manually syncing HUD profiles to cloud...");
-            const res = await CloudSyncService.backupHud(profiles, globalSettings);
-            if (res.status === "success") {
-              setSyncStatus("synced");
-              setSyncMessage("Cloud backup up to date.");
-              setLastSyncTime(res.lastSyncTime);
-            } else if (res.status === "conflict") {
-              setSyncStatus("conflict");
-              setSyncMessage("Conflict: cloud has newer data. Restoring latest cloud layout...");
-              const rest = await CloudSyncService.restoreHud();
-              if (rest.profiles && rest.profiles.length > 0) setProfiles(rest.profiles);
-              if (rest.globalSettings) setGlobalSettings(rest.globalSettings);
-              setSyncStatus("synced");
-            } else {
-              setSyncStatus("offline");
-              setSyncMessage(res.message);
-            }
-          }}
-        />
-      )}
     </main>
   );
 }
