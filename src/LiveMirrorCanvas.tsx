@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
+import { calculateVideoRect, type VideoRect } from "./utils/coordinates";
 
 interface VideoPacket {
   packetType: number; // 1=CONFIG, 2=KEYFRAME, 3=DELTA
@@ -65,6 +66,7 @@ export function LiveMirrorCanvas({
   onPointerUp,
   onWheelScroll,
   onOrientationChange,
+  onVideoRectChange,
   showDebugOverlay = false,
   disableInput = false,
 }: {
@@ -75,6 +77,7 @@ export function LiveMirrorCanvas({
   targetFps?: number | "auto";
   onMeasuredFpsUpdate?: (measuredFps: number) => void;
   onOrientationChange?: (orientation: "portrait" | "landscape", dims: { width: number; height: number }) => void;
+  onVideoRectChange?: (rect: VideoRect) => void;
   onTap?: (e: TouchCoordinateEvent) => void;
   onPointerDown?: (e: TouchCoordinateEvent, button: number) => void;
   onPointerMove?: (e: TouchCoordinateEvent, isDown: boolean) => void;
@@ -495,6 +498,30 @@ export function LiveMirrorCanvas({
     };
   }, []);
 
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    const updateRect = () => {
+      const cr = container.getBoundingClientRect();
+      if (cr.width > 0 && cr.height > 0) {
+        const vRect = calculateVideoRect(
+          cr.width,
+          cr.height,
+          videoDims.width || 720,
+          videoDims.height || 1600,
+          scaleMode
+        );
+        onVideoRectChange?.(vRect);
+      }
+    };
+
+    updateRect();
+    const observer = new ResizeObserver(updateRect);
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [videoDims, scaleMode, onVideoRectChange]);
+
   const calculateNormalizedCoords = (e: React.MouseEvent<HTMLDivElement>): TouchCoordinateEvent | null => {
     const canvas = canvasRef.current;
     const container = containerRef.current;
@@ -505,53 +532,14 @@ export function LiveMirrorCanvas({
     const containerH = containerRect.height;
     if (containerW === 0 || containerH === 0) return null;
 
-    // Actual video aspect ratio
     const videoW = videoDims.width || 720;
     const videoH = videoDims.height || 1600;
-    const videoAspect = videoW / videoH;
-    const containerAspect = containerW / containerH;
 
-    let visibleW = 0;
-    let visibleH = 0;
-    let visibleLeft = 0;
-    let visibleTop = 0;
-
-    // Scaling computation (fit, fill, stretch)
-    if (scaleMode === "stretch") {
-      visibleW = containerW;
-      visibleH = containerH;
-      visibleLeft = 0;
-      visibleTop = 0;
-    } else if (scaleMode === "fill") {
-      if (containerAspect > videoAspect) {
-        // Container wider than video -> crop top/bottom
-        visibleW = containerW;
-        visibleH = containerW / videoAspect;
-        visibleLeft = 0;
-        visibleTop = (containerH - visibleH) / 2;
-      } else {
-        // Container taller than video -> crop left/right
-        visibleH = containerH;
-        visibleW = containerH * videoAspect;
-        visibleLeft = (containerW - visibleW) / 2;
-        visibleTop = 0;
-      }
-    } else {
-      // Default: fit (complete screen visible, letterbox/pillarbox)
-      if (containerAspect > videoAspect) {
-        // Pillarboxing (bars on left/right)
-        visibleH = containerH;
-        visibleW = containerH * videoAspect;
-        visibleLeft = (containerW - visibleW) / 2;
-        visibleTop = 0;
-      } else {
-        // Letterboxing (bars on top/bottom)
-        visibleW = containerW;
-        visibleH = containerW / videoAspect;
-        visibleLeft = 0;
-        visibleTop = (containerH - visibleH) / 2;
-      }
-    }
+    const vRect = calculateVideoRect(containerW, containerH, videoW, videoH, scaleMode);
+    const visibleW = vRect.width;
+    const visibleH = vRect.height;
+    const visibleLeft = vRect.left;
+    const visibleTop = vRect.top;
 
     const clickX = e.clientX - containerRect.left;
     const clickY = e.clientY - containerRect.top;

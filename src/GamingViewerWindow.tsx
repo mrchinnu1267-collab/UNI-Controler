@@ -23,8 +23,11 @@ import {
   ZoomIn,
   Flame,
   Key,
+  Copy,
 } from "lucide-react";
 import { LiveMirrorCanvas, type ScaleMode } from "./LiveMirrorCanvas";
+import { type VideoRect } from "./utils/coordinates";
+import { JoystickController } from "./utils/joystickController";
 import { type KeyMapping, type ControlProfile, type MappingKind, getFirePosition, getScopePosition, getCameraAnchor, isBuiltinMouseAction } from "./App";
 
 const FREE_FIRE_INDIA_PROFILE: ControlProfile = {
@@ -165,6 +168,9 @@ export function GamingViewerWindow() {
     return [FREE_FIRE_INDIA_PROFILE];
   });
 
+  const [videoRect, setVideoRect] = useState<VideoRect>({ left: 0, top: 0, width: 0, height: 0 });
+  const [videoDims, setVideoDims] = useState<{ width: number; height: number }>({ width: 2712, height: 1220 });
+
   const [activeProfileId, setActiveProfileId] = useState<string>("freefire-india-profile");
   const activeProfile = profiles.find((p) => p.id === activeProfileId) || profiles[0] || FREE_FIRE_INDIA_PROFILE;
 
@@ -177,6 +183,24 @@ export function GamingViewerWindow() {
   const stageRef = useRef<HTMLDivElement>(null);
   const activeMovementKeysRef = useRef<Set<string>>(new Set());
   const movementIntervalRef = useRef<number | null>(null);
+  const joystickControllerRef = useRef<JoystickController | null>(null);
+  const repeatTimersRef = useRef<Map<string, number[]>>(new Map());
+
+  if (!joystickControllerRef.current) {
+    joystickControllerRef.current = new JoystickController({
+      onLatencyUpdate: (lat) => setInputLatency(lat),
+    });
+  }
+
+  useEffect(() => {
+    return () => {
+      joystickControllerRef.current?.destroy();
+      repeatTimersRef.current.forEach((timers) => {
+        timers.forEach((tid) => window.clearTimeout(tid));
+      });
+      repeatTimersRef.current.clear();
+    };
+  }, []);
 
   // Phase 21.15: Controlled Camera Look, Zero-Drift Stopping, Hold-to-Fire & WASD
   const [mouseLocked, setMouseLocked] = useState(false);
@@ -444,9 +468,21 @@ export function GamingViewerWindow() {
         const firePos = getFirePosition(mappings);
         invoke("send_input_touch_up", { x: firePos.x, y: firePos.y }).catch(console.warn);
       }
+      activeMovementKeysRef.current.clear();
+      if (movementIntervalRef.current !== null) {
+        window.clearInterval(movementIntervalRef.current);
+        movementIntervalRef.current = null;
+      }
+      joystickControllerRef.current?.releaseAll();
+      repeatTimersRef.current.forEach((timers) => {
+        timers.forEach((tid) => window.clearTimeout(tid));
+      });
+      repeatTimersRef.current.clear();
+      setPressedKeys([]);
     };
 
     document.addEventListener("pointerlockchange", handlePointerLockChange);
+    document.addEventListener("visibilitychange", handleSafetyRelease);
     window.addEventListener("mousemove", handleMouseMove);
     window.addEventListener("mousedown", handleMouseDown);
     window.addEventListener("mouseup", handleMouseUp);
@@ -455,6 +491,7 @@ export function GamingViewerWindow() {
 
     return () => {
       document.removeEventListener("pointerlockchange", handlePointerLockChange);
+      document.removeEventListener("visibilitychange", handleSafetyRelease);
       window.removeEventListener("mousemove", handleMouseMove);
       window.removeEventListener("mousedown", handleMouseDown);
       window.removeEventListener("mouseup", handleMouseUp);
@@ -501,49 +538,6 @@ export function GamingViewerWindow() {
           radius: 0.08,
         };
 
-    const updateMovementLoop = () => {
-      if (!jCenter) return;
-      const keys = activeMovementKeysRef.current;
-      let dx = 0;
-      let dy = 0;
-      if (keys.has("W") || keys.has("UP")) dy -= 1;
-      if (keys.has("S") || keys.has("DOWN")) dy += 1;
-      if (keys.has("A") || keys.has("LEFT")) dx -= 1;
-      if (keys.has("D") || keys.has("RIGHT")) dx += 1;
-
-      if (dx === 0 && dy === 0) {
-        if (movementIntervalRef.current !== null) {
-          window.clearInterval(movementIntervalRef.current);
-          movementIntervalRef.current = null;
-        }
-        return;
-      }
-
-      const len = Math.sqrt(dx * dx + dy * dy);
-      const nx = dx / len;
-      const ny = dy / len;
-      const targetX = Math.max(0, Math.min(1, jCenter.x + nx * jCenter.radius));
-      const targetY = Math.max(0, Math.min(1, jCenter.y + ny * jCenter.radius));
-
-      const step = () => {
-        const t0 = performance.now();
-        invoke("send_input_swipe", {
-          startX: jCenter.x,
-          startY: jCenter.y,
-          endX: targetX,
-          endY: targetY,
-          duration: 120,
-        })
-          .then(() => setInputLatency(Math.max(2, Math.round(performance.now() - t0))))
-          .catch(console.warn);
-      };
-
-      step();
-      if (movementIntervalRef.current === null) {
-        movementIntervalRef.current = window.setInterval(step, 100);
-      }
-    };
-
     const handleDown = (event: KeyboardEvent) => {
       if (event.repeat) return;
       const key = normalizeKey(event.key);
@@ -556,7 +550,7 @@ export function GamingViewerWindow() {
       // Check movement
       if (["W", "A", "S", "D", "UP", "DOWN", "LEFT", "RIGHT"].includes(key) && jCenter) {
         activeMovementKeysRef.current.add(key);
-        updateMovementLoop();
+        joystickControllerRef.current?.handleKeyDown(key, jCenter);
       }
 
       // Match other mappings
@@ -574,11 +568,25 @@ export function GamingViewerWindow() {
             .then(() => setInputLatency(Math.max(2, Math.round(performance.now() - t0))))
             .catch(console.warn);
         } else if (m.kind === "repeat") {
-          for (let i = 0; i < 3; i++) {
-            setTimeout(() => {
-              invoke("send_input_tap", { x: normX, y: normY, duration: 35 }).catch(console.warn);
-            }, i * 90);
+          const existing = repeatTimersRef.current.get(key);
+          if (existing) {
+            existing.forEach((tid) => window.clearTimeout(tid));
+            repeatTimersRef.current.delete(key);
           }
+          const timerIds: number[] = [];
+          for (let i = 0; i < 3; i++) {
+            const tid = window.setTimeout(() => {
+              invoke("send_input_tap", { x: normX, y: normY, duration: 35 }).catch(console.warn);
+              const cur = repeatTimersRef.current.get(key);
+              if (cur) {
+                const next = cur.filter((id) => id !== tid);
+                if (next.length === 0) repeatTimersRef.current.delete(key);
+                else repeatTimersRef.current.set(key, next);
+              }
+            }, i * 90);
+            timerIds.push(tid);
+          }
+          repeatTimersRef.current.set(key, timerIds);
         } else if (m.kind === "longPress") {
           invoke("send_input_long_press", { x: normX, y: normY, duration: 600 })
             .then(() => setInputLatency(Math.max(2, Math.round(performance.now() - t0))))
@@ -595,18 +603,17 @@ export function GamingViewerWindow() {
       const key = normalizeKey(event.key);
       setPressedKeys((cur) => cur.filter((k) => k !== key));
 
+      // Cancel pending repeat taps immediately when key is released
+      const pendingTimers = repeatTimersRef.current.get(key);
+      if (pendingTimers) {
+        pendingTimers.forEach((tid) => window.clearTimeout(tid));
+        repeatTimersRef.current.delete(key);
+      }
+
       if (activeMovementKeysRef.current.has(key)) {
         activeMovementKeysRef.current.delete(key);
-        if (activeMovementKeysRef.current.size === 0) {
-          if (movementIntervalRef.current !== null) {
-            window.clearInterval(movementIntervalRef.current);
-            movementIntervalRef.current = null;
-          }
-          if (jCenter) {
-            invoke("send_input_tap", { x: jCenter.x, y: jCenter.y, duration: 30 }).catch(() => {});
-          }
-        } else {
-          updateMovementLoop();
+        if (jCenter) {
+          joystickControllerRef.current?.handleKeyUp(key, jCenter);
         }
       }
     };
@@ -614,10 +621,11 @@ export function GamingViewerWindow() {
     const clearAll = () => {
       setPressedKeys([]);
       activeMovementKeysRef.current.clear();
-      if (movementIntervalRef.current !== null) {
-        window.clearInterval(movementIntervalRef.current);
-        movementIntervalRef.current = null;
-      }
+      joystickControllerRef.current?.releaseAll();
+      repeatTimersRef.current.forEach((timers) => {
+        timers.forEach((tid) => window.clearTimeout(tid));
+      });
+      repeatTimersRef.current.clear();
     };
 
     window.addEventListener("keydown", handleDown);
@@ -683,7 +691,14 @@ export function GamingViewerWindow() {
 
   const saveProfile = () => {
     const updated = profiles.map((p) =>
-      p.id === activeProfileId ? { ...p, mappings, updatedAt: new Date().toISOString() } : p
+      p.id === activeProfileId
+        ? {
+            ...p,
+            mappings,
+            orientation: (videoDims.width > videoDims.height ? "Landscape" : "Portrait") as "Landscape" | "Portrait",
+            updatedAt: new Date().toISOString(),
+          }
+        : p
     );
     setProfiles(updated);
     try {
@@ -711,9 +726,14 @@ export function GamingViewerWindow() {
 
   const handlePointerMoveMapping = (e: PointerEvent<HTMLDivElement>, id: number) => {
     if (draggingMappingId !== id || !stageRef.current) return;
-    const rect = stageRef.current.getBoundingClientRect();
-    const x = Math.max(2, Math.min(98, ((e.clientX - rect.left) / rect.width) * 100));
-    const y = Math.max(4, Math.min(96, ((e.clientY - rect.top) / rect.height) * 100));
+    const stageBounding = stageRef.current.getBoundingClientRect();
+    const effectiveW = videoRect.width > 0 ? videoRect.width : stageBounding.width;
+    const effectiveH = videoRect.height > 0 ? videoRect.height : stageBounding.height;
+    const videoLeft = stageBounding.left + (videoRect.width > 0 ? videoRect.left : 0);
+    const videoTop = stageBounding.top + (videoRect.height > 0 ? videoRect.top : 0);
+
+    const x = Math.max(2, Math.min(98, ((e.clientX - videoLeft) / effectiveW) * 100));
+    const y = Math.max(2, Math.min(98, ((e.clientY - videoTop) / effectiveH) * 100));
     setMappings((cur) =>
       cur.map((m) => (m.id === id ? { ...m, x: Math.round(x), y: Math.round(y) } : m))
     );
@@ -809,6 +829,11 @@ export function GamingViewerWindow() {
           scaleMode={scaleMode}
           targetFps={120}
           onMeasuredFpsUpdate={setMeasuredFps}
+          onOrientationChange={(_orient, dims) => {
+            setVideoDims(dims);
+            joystickControllerRef.current?.releaseAll();
+          }}
+          onVideoRectChange={setVideoRect}
           onTap={(coords) => {
             if (editMode || mouseLockedRef.current) return;
             const t0 = performance.now();
@@ -819,12 +844,15 @@ export function GamingViewerWindow() {
           showDebugOverlay={showHud}
         />
 
-        {/* Visual Key Mappings Overlay (Built-in mouse actions are hidden from overlay badges) */}
+        {/* Visual Key Mappings Overlay (Positioned exactly over active video rectangle) */}
         {showOverlays && (
           <div
             style={{
               position: "absolute",
-              inset: 0,
+              left: videoRect.width > 0 ? videoRect.left : 0,
+              top: videoRect.height > 0 ? videoRect.top : 0,
+              width: videoRect.width > 0 ? videoRect.width : "100%",
+              height: videoRect.height > 0 ? videoRect.height : "100%",
               pointerEvents: editMode ? "auto" : "none",
             }}
           >
@@ -832,13 +860,65 @@ export function GamingViewerWindow() {
               const isSelected = selectedMappingId === m.id;
               const isPressed = pressedKeys.includes(m.key);
               const isJoystick = m.kind === "joystick" || m.kind === "dpad";
+              const jGeom = {
+                x: m.x / 100,
+                y: m.y / 100,
+                radius: Number(m.settings?.radius || 80) / 1000,
+              };
 
               return (
                 <div
                   key={m.id}
-                  onPointerDown={(e) => handlePointerDownMapping(e, m.id)}
-                  onPointerMove={(e) => handlePointerMoveMapping(e, m.id)}
-                  onPointerUp={handlePointerUpMapping}
+                  onPointerDown={(e) => {
+                    if (editMode) {
+                      handlePointerDownMapping(e, m.id);
+                      return;
+                    }
+                    if (isJoystick && e.button === 0) {
+                      try { (e.target as HTMLElement).setPointerCapture?.(e.pointerId); } catch (_) {}
+                      const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                      const clickX = (e.clientX - rect.left) / rect.width - 0.5;
+                      const clickY = (e.clientY - rect.top) / rect.height - 0.5;
+                      joystickControllerRef.current?.handlePointerDown(
+                        jGeom.x + clickX * jGeom.radius * 2,
+                        jGeom.y + clickY * jGeom.radius * 2,
+                        jGeom
+                      );
+                    }
+                  }}
+                  onPointerMove={(e) => {
+                    if (editMode) {
+                      handlePointerMoveMapping(e, m.id);
+                      return;
+                    }
+                    if (isJoystick && e.buttons === 1) {
+                      const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                      const clickX = (e.clientX - rect.left) / rect.width - 0.5;
+                      const clickY = (e.clientY - rect.top) / rect.height - 0.5;
+                      joystickControllerRef.current?.handlePointerMove(
+                        jGeom.x + clickX * jGeom.radius * 2,
+                        jGeom.y + clickY * jGeom.radius * 2,
+                        jGeom
+                      );
+                    }
+                  }}
+                  onPointerUp={(e) => {
+                    if (editMode) {
+                      handlePointerUpMapping(e);
+                      return;
+                    }
+                    if (isJoystick) {
+                      try { (e.target as HTMLElement).releasePointerCapture?.(e.pointerId); } catch (_) {}
+                      joystickControllerRef.current?.handlePointerUp(jGeom);
+                    }
+                  }}
+                  onPointerCancel={(e) => {
+                    if (editMode) return;
+                    if (isJoystick) {
+                      try { (e.target as HTMLElement).releasePointerCapture?.(e.pointerId); } catch (_) {}
+                      joystickControllerRef.current?.handlePointerUp(jGeom);
+                    }
+                  }}
                   style={{
                     position: "absolute",
                     left: `${m.x}%`,
@@ -847,6 +927,7 @@ export function GamingViewerWindow() {
                     height: isJoystick ? 110 : m.size || 48,
                     transform: "translate(-50%, -50%)",
                     borderRadius: isJoystick ? "50%" : "12px",
+                    opacity: isSelected ? 1 : ((m.opacity ?? 80) / 100),
                     backgroundColor: isPressed
                       ? "rgba(59, 130, 246, 0.75)"
                       : isSelected
@@ -864,11 +945,13 @@ export function GamingViewerWindow() {
                     flexDirection: "column",
                     alignItems: "center",
                     justifyContent: "center",
-                    cursor: editMode ? "grab" : "default",
-                    pointerEvents: editMode ? "auto" : "none",
+                    cursor: editMode ? "grab" : isJoystick ? "pointer" : "default",
+                    pointerEvents: editMode || isJoystick ? "auto" : "none",
                     color: "#ffffff",
                     zIndex: isSelected ? 50 : 20,
                     backdropFilter: "blur(4px)",
+                    userSelect: "none",
+                    touchAction: "none",
                   }}
                 >
                   {isJoystick ? (
@@ -1134,13 +1217,32 @@ export function GamingViewerWindow() {
                       <span style={{ fontSize: "11px", fontWeight: 700, color: "#eab308" }}>
                         Selected: #{sel.id} ({sel.kind})
                       </span>
-                      <button
-                        title="Delete Element"
-                        onClick={() => deleteMapping(sel.id)}
-                        style={{ ...iconBtnStyle, color: "#f87171" }}
-                      >
-                        <Trash2 size={13} />
-                      </button>
+                      <div style={{ display: "flex", gap: "6px" }}>
+                        <button
+                          title="Duplicate Element"
+                          onClick={() => {
+                            const nextId = mappings.reduce((max, m) => Math.max(max, m.id), 0) + 1;
+                            const dup: KeyMapping = {
+                              ...sel,
+                              id: nextId,
+                              x: Math.min(95, sel.x + 4),
+                              y: Math.min(95, sel.y + 4),
+                            };
+                            setMappings((cur) => [...cur, dup]);
+                            setSelectedMappingId(nextId);
+                          }}
+                          style={{ ...iconBtnStyle, color: "#60a5fa" }}
+                        >
+                          <Copy size={13} />
+                        </button>
+                        <button
+                          title="Delete Element"
+                          onClick={() => deleteMapping(sel.id)}
+                          style={{ ...iconBtnStyle, color: "#f87171" }}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
                     </div>
 
                     {/* Key Assign */}
@@ -1178,6 +1280,27 @@ export function GamingViewerWindow() {
                           const size = Number(e.target.value);
                           setMappings((cur) =>
                             cur.map((m) => (m.id === sel.id ? { ...m, size } : m))
+                          );
+                        }}
+                        style={{ width: "100%", accentColor: "#eab308" }}
+                      />
+                    </div>
+
+                    {/* Opacity Slider */}
+                    <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", fontSize: "10px", color: "#94a3b8" }}>
+                        <span>Opacity:</span>
+                        <span>{sel.opacity ?? 80}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={20}
+                        max={100}
+                        value={sel.opacity ?? 80}
+                        onChange={(e) => {
+                          const opacity = Number(e.target.value);
+                          setMappings((cur) =>
+                            cur.map((m) => (m.id === sel.id ? { ...m, opacity } : m))
                           );
                         }}
                         style={{ width: "100%", accentColor: "#eab308" }}

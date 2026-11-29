@@ -46,6 +46,7 @@ src-tauri/target_test/
 
 # Generated binaries & native libraries
 *.apk
+!apk/*.apk
 *.aab
 *.exe
 *.msi

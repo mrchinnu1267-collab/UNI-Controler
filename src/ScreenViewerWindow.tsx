@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
@@ -20,6 +20,7 @@ export function ScreenViewerWindow() {
   const [showToolbar, setShowToolbar] = useState(true);
   const [showHud, setShowHud] = useState(false);
   const [inputLatency, setInputLatency] = useState<number>(12);
+  const isWheelInFlightRef = useRef(false);
 
   useEffect(() => {
     // Initialize fullscreen state accurately from window
@@ -78,6 +79,8 @@ export function ScreenViewerWindow() {
   };
 
   const handleWheelScroll = (_deltaX: number, deltaY: number, coords: TouchCoordinateEvent) => {
+    if (isWheelInFlightRef.current) return;
+    isWheelInFlightRef.current = true;
     const step = 0.15;
     const endY = deltaY > 0 ? Math.max(0, coords.normY - step) : Math.min(1, coords.normY + step);
     const t0 = performance.now();
@@ -89,7 +92,10 @@ export function ScreenViewerWindow() {
       duration: 120,
     })
       .then(() => setInputLatency(Math.max(2, Math.round(performance.now() - t0))))
-      .catch(console.warn);
+      .catch(console.warn)
+      .finally(() => {
+        isWheelInFlightRef.current = false;
+      });
   };
 
   const handlePointerDown = (_coords: TouchCoordinateEvent, button: number) => {

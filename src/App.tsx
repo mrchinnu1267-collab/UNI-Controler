@@ -43,6 +43,7 @@ import {
 import { LiveMirrorCanvas } from "./LiveMirrorCanvas";
 import { ScreenViewerWindow } from "./ScreenViewerWindow";
 import { GamingViewerWindow } from "./GamingViewerWindow";
+import { JoystickController } from "./utils/joystickController";
 import "./App.css";
 
 // ==========================================
@@ -2015,6 +2016,12 @@ function GamingPage({
         const firePos = getFirePosition(mappings);
         invoke("send_input_touch_up", { x: firePos.x, y: firePos.y }).catch(console.warn);
       }
+      activeMovementKeysRef.current.clear();
+      joystickControllerRef.current?.releaseAll();
+      repeatTimersRef.current.forEach((timers) => {
+        timers.forEach((tid) => window.clearTimeout(tid));
+      });
+      repeatTimersRef.current.clear();
     };
 
     document.addEventListener("pointerlockchange", handlePointerLockChange);
@@ -2037,6 +2044,24 @@ function GamingPage({
   const activeMovementKeysRef = useRef<Set<string>>(new Set());
   const movementIntervalRef = useRef<number | null>(null);
   const joystickCenterRef = useRef<{ x: number; y: number; radius: number } | null>(null);
+  const joystickControllerRef = useRef<JoystickController | null>(null);
+  const repeatTimersRef = useRef<Map<string, number[]>>(new Map());
+
+  if (!joystickControllerRef.current) {
+    joystickControllerRef.current = new JoystickController({
+      onLatencyUpdate: (lat) => setMeasuredLatency(lat),
+    });
+  }
+
+  useEffect(() => {
+    return () => {
+      joystickControllerRef.current?.destroy();
+      repeatTimersRef.current.forEach((timers) => {
+        timers.forEach((tid) => window.clearTimeout(tid));
+      });
+      repeatTimersRef.current.clear();
+    };
+  }, []);
 
   // Keep track of current joystick mapping reference (defaulting to built-in Free Fire joystick center)
   useEffect(() => {
@@ -2172,63 +2197,6 @@ function GamingPage({
       return specialKeys[key] ?? key.toUpperCase();
     };
 
-    // Calculate movement vector and dispatch continuous steps
-    const updateMovementLoop = () => {
-      const jInfo = joystickCenterRef.current;
-      if (!jInfo) return;
-
-      const activeKeys = activeMovementKeysRef.current;
-      let dx = 0;
-      let dy = 0;
-
-      if (activeKeys.has("W") || activeKeys.has("UP")) dy -= 1;
-      if (activeKeys.has("S") || activeKeys.has("DOWN")) dy += 1;
-      if (activeKeys.has("A") || activeKeys.has("LEFT")) dx -= 1;
-      if (activeKeys.has("D") || activeKeys.has("RIGHT")) dx += 1;
-
-      if (dx === 0 && dy === 0) {
-        if (movementIntervalRef.current !== null) {
-          window.clearInterval(movementIntervalRef.current);
-          movementIntervalRef.current = null;
-        }
-        return;
-      }
-
-      // Normalize diagonal vectors so character walks at uniform velocity
-      const len = Math.sqrt(dx * dx + dy * dy);
-      const nx = dx / len;
-      const ny = dy / len;
-
-      const targetX = Math.max(0, Math.min(1, jInfo.x + nx * jInfo.radius));
-      const targetY = Math.max(0, Math.min(1, jInfo.y + ny * jInfo.radius));
-
-      const step = () => {
-        if (testMode) {
-          const diag = dx !== 0 && dy !== 0 ? "Diagonal " : "";
-          const dir = (dy < 0 ? "UP" : dy > 0 ? "DOWN" : "") + (dx < 0 ? "LEFT" : dx > 0 ? "RIGHT" : "");
-          setLastTestFeedback(`[WASD] ${diag}Move ${dir} -> (${(targetX * 100).toFixed(1)}%, ${(targetY * 100).toFixed(1)}%)`);
-          return;
-        }
-
-        const t0 = performance.now();
-        invoke("send_input_swipe", {
-          startX: jInfo.x,
-          startY: jInfo.y,
-          endX: targetX,
-          endY: targetY,
-          duration: 160,
-        }).then(() => {
-          setMeasuredLatency(Math.max(8, Math.round(performance.now() - t0)));
-        }).catch(console.warn);
-      };
-
-      step();
-
-      if (movementIntervalRef.current === null) {
-        movementIntervalRef.current = window.setInterval(step, 120);
-      }
-    };
-
     const handleDown = (event: KeyboardEvent) => {
       if (event.repeat) return;
       const key = normalizeKey(event.key);
@@ -2247,7 +2215,11 @@ function GamingPage({
         const isMoveKey = ["W", "A", "S", "D", "UP", "DOWN", "LEFT", "RIGHT"].includes(key);
         if (isMoveKey && joystickCenterRef.current) {
           activeMovementKeysRef.current.add(key);
-          updateMovementLoop();
+          if (testMode) {
+            setLastTestFeedback(`[${key}] Pressed: Joystick Move`);
+          } else {
+            joystickControllerRef.current?.handleKeyDown(key, joystickCenterRef.current);
+          }
         }
 
         // Match non-joystick mappings (taps, long presses, repeat, swipes)
@@ -2276,13 +2248,27 @@ function GamingPage({
               .then(() => setMeasuredLatency(Math.max(8, Math.round(performance.now() - t0))))
               .catch(console.warn);
           } else if (matched.kind === "repeat") {
+            const existing = repeatTimersRef.current.get(key);
+            if (existing) {
+              existing.forEach((t) => window.clearTimeout(t));
+              repeatTimersRef.current.delete(key);
+            }
             const count = Math.min(10, Math.max(2, Number(matched.settings.count ?? 3)));
             const interval = Number(matched.settings.interval ?? 120);
+            const timerIds: number[] = [];
             for (let i = 0; i < count; i++) {
-              setTimeout(() => {
+              const tid = window.setTimeout(() => {
                 invoke("send_input_tap", { x: normX, y: normY, duration: 40 }).catch(console.warn);
+                const cur = repeatTimersRef.current.get(key);
+                if (cur) {
+                  const next = cur.filter((id) => id !== tid);
+                  if (next.length === 0) repeatTimersRef.current.delete(key);
+                  else repeatTimersRef.current.set(key, next);
+                }
               }, i * interval);
+              timerIds.push(tid);
             }
+            repeatTimersRef.current.set(key, timerIds);
           } else if (matched.kind === "swipe") {
             const dir = String(matched.settings.direction ?? "Up");
             const rad = Number(matched.settings.radius ?? 50) / 1000;
@@ -2332,6 +2318,13 @@ function GamingPage({
       const key = normalizeKey(event.key);
       setPressedKeys((cur) => cur.filter((item) => item !== key));
 
+      // Cancel pending repeat taps immediately when key is released
+      const pendingTimers = repeatTimersRef.current.get(key);
+      if (pendingTimers) {
+        pendingTimers.forEach((tid) => window.clearTimeout(tid));
+        repeatTimersRef.current.delete(key);
+      }
+
       if (key === "ALT") {
         setFreeLookActive(false);
         isDraggingCameraRef.current = false;
@@ -2341,25 +2334,12 @@ function GamingPage({
       if (activeMovementKeysRef.current.has(key)) {
         activeMovementKeysRef.current.delete(key);
 
-        if (activeMovementKeysRef.current.size === 0) {
-          // Immediately stop movement
-          if (movementIntervalRef.current !== null) {
-            window.clearInterval(movementIntervalRef.current);
-            movementIntervalRef.current = null;
-          }
-          if (testMode) {
+        if (testMode) {
+          if (activeMovementKeysRef.current.size === 0) {
             setLastTestFeedback("Movement Stopped immediately (Key Released)");
-          } else if (joystickCenterRef.current && selectedDevice) {
-            // Neutral release tap at joystick center to halt character immediately
-            invoke("send_input_tap", {
-              x: joystickCenterRef.current.x,
-              y: joystickCenterRef.current.y,
-              duration: 35,
-            }).catch(console.warn);
           }
-        } else {
-          // Other movement keys remain held -> recalculate direction
-          updateMovementLoop();
+        } else if (joystickCenterRef.current) {
+          joystickControllerRef.current?.handleKeyUp(key, joystickCenterRef.current);
         }
       }
     };
@@ -2374,6 +2354,11 @@ function GamingPage({
         window.clearInterval(movementIntervalRef.current);
         movementIntervalRef.current = null;
       }
+      joystickControllerRef.current?.releaseAll();
+      repeatTimersRef.current.forEach((timers) => {
+        timers.forEach((tid) => window.clearTimeout(tid));
+      });
+      repeatTimersRef.current.clear();
     };
 
     window.addEventListener("keydown", handleDown);
@@ -2689,7 +2674,10 @@ function GamingPage({
                 isMirroring={true}
                 scaleMode={gamingScaleMode}
                 disableInput={editMode}
-                onOrientationChange={(newOrient) => setLiveOrientation(newOrient)}
+                onOrientationChange={(newOrient) => {
+                  setLiveOrientation(newOrient);
+                  joystickControllerRef.current?.releaseAll();
+                }}
                 onMeasuredFpsUpdate={setMeasuredFps}
                 style={{ width: "100%", height: "100%", borderRadius: 0 }}
                 onTap={(coords) => {
@@ -2799,17 +2787,63 @@ function GamingPage({
                   );
                 }
 
+                const isJoystick = mapping.kind === "joystick" || mapping.kind === "dpad";
+                const jGeom = {
+                  x: mapping.x / 100,
+                  y: mapping.y / 100,
+                  radius: Number(mapping.settings?.radius || 75) / 1000,
+                };
+
                 return (
                   <div
                     key={mapping.id}
                     className={`bs-control-overlay ${isPressed ? "active-pressed" : ""}`}
+                    onPointerDown={(e) => {
+                      if (isJoystick && e.button === 0) {
+                        try { (e.target as HTMLElement).setPointerCapture?.(e.pointerId); } catch (_) {}
+                        const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                        const clickX = (e.clientX - rect.left) / rect.width - 0.5;
+                        const clickY = (e.clientY - rect.top) / rect.height - 0.5;
+                        joystickControllerRef.current?.handlePointerDown(
+                          jGeom.x + clickX * jGeom.radius * 2,
+                          jGeom.y + clickY * jGeom.radius * 2,
+                          jGeom
+                        );
+                      }
+                    }}
+                    onPointerMove={(e) => {
+                      if (isJoystick && e.buttons === 1) {
+                        const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                        const clickX = (e.clientX - rect.left) / rect.width - 0.5;
+                        const clickY = (e.clientY - rect.top) / rect.height - 0.5;
+                        joystickControllerRef.current?.handlePointerMove(
+                          jGeom.x + clickX * jGeom.radius * 2,
+                          jGeom.y + clickY * jGeom.radius * 2,
+                          jGeom
+                        );
+                      }
+                    }}
+                    onPointerUp={(e) => {
+                      if (isJoystick) {
+                        try { (e.target as HTMLElement).releasePointerCapture?.(e.pointerId); } catch (_) {}
+                        joystickControllerRef.current?.handlePointerUp(jGeom);
+                      }
+                    }}
+                    onPointerCancel={(e) => {
+                      if (isJoystick) {
+                        try { (e.target as HTMLElement).releasePointerCapture?.(e.pointerId); } catch (_) {}
+                        joystickControllerRef.current?.handlePointerUp(jGeom);
+                      }
+                    }}
                     style={{
                       left: `${mapping.x}%`,
                       top: `${mapping.y}%`,
                       width: `${mapping.size}px`,
                       height: `${mapping.size}px`,
                       opacity: (overlayOpacity / 100) * (mapping.opacity / 100),
-                      pointerEvents: "none",
+                      pointerEvents: isJoystick ? "auto" : "none",
+                      cursor: isJoystick ? "pointer" : "default",
+                      touchAction: "none",
                     }}
                   >
                     <span className="bs-overlay-kind">{mapping.kind}</span>
@@ -3429,7 +3463,10 @@ function GamingPage({
                 isMirroring={true}
                 scaleMode={gamingScaleMode}
                 disableInput={editMode}
-                onOrientationChange={(newOrient) => setLiveOrientation(newOrient)}
+                onOrientationChange={(newOrient) => {
+                  setLiveOrientation(newOrient);
+                  joystickControllerRef.current?.releaseAll();
+                }}
                 style={{ width: "100%", height: "100%" }}
                 onTap={(coords) => {
                   if (editMode) return;

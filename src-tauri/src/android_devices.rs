@@ -1376,11 +1376,26 @@ fn dispatch_adb_input_fallback(json_str: &str) -> Result<InputAckResponse, Strin
         adb_cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    let status = adb_cmd.status().map_err(|e| format!("ADB input failed: {e}"))?;
+    let status = adb_cmd.status().map_err(|e| {
+        if let Ok(mut cache) = CACHED_ADB_SERIAL.lock() {
+            *cache = None;
+        }
+        format!("ADB input failed to start: {e}")
+    })?;
+
+    if !status.success() {
+        if let Ok(mut cache) = CACHED_ADB_SERIAL.lock() {
+            *cache = None;
+        }
+        if let Ok(mut cache_disp) = CACHED_DISPLAY_INFO.lock() {
+            *cache_disp = None;
+        }
+        return Err(format!("ADB input command exited with status: {:?}", status.code()));
+    }
 
     Ok(InputAckResponse {
         r#type: "input_ack".into(),
-        success: status.success(),
+        success: true,
         action: cmd_type.into(),
     })
 }
