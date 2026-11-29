@@ -49,6 +49,7 @@ src-tauri/target_test/
 !apk/*.apk
 *.aab
 *.exe
+!release/*.exe
 *.msi
 *.dll
 *.so
