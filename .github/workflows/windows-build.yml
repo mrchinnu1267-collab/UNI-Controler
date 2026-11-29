@@ -56,7 +56,7 @@ jobs:
         run: npx tsc --noEmit
 
       - name: Run Frontend Tests
-        run: node src/utils/relativeNavigation.test.mjs
+        run: npx tsx src/utils/relativeNavigation.test.mjs
 
       - name: Run Frontend Production Build
         run: npm run build
