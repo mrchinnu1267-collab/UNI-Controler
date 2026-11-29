@@ -42,7 +42,7 @@ if (Test-Path $standaloneExe) {
 # Copy NSIS setup if present
 $nsisDir = Join-Path $Root "src-tauri\target\release\bundle\nsis"
 if (Test-Path $nsisDir) {
-    $setups = Get-ChildItem -Path $nsisDir -Filter "*.exe" | Sort-Object LastWriteTime -Descending
+    $setups = @(Get-ChildItem -Path $nsisDir -Filter "*.exe" | Sort-Object LastWriteTime -Descending)
     if ($setups.Count -gt 0) {
         $latestSetup = $setups[0]
         $destSetup = Join-Path $releaseDir "UNI-Controls-Setup-0.1.0.exe"
@@ -54,7 +54,7 @@ if (Test-Path $nsisDir) {
 # Copy MSI if present
 $msiDir = Join-Path $Root "src-tauri\target\release\bundle\msi"
 if (Test-Path $msiDir) {
-    $msis = Get-ChildItem -Path $msiDir -Filter "*.msi" | Sort-Object LastWriteTime -Descending
+    $msis = @(Get-ChildItem -Path $msiDir -Filter "*.msi" | Sort-Object LastWriteTime -Descending)
     if ($msis.Count -gt 0) {
         $latestMsi = $msis[0]
         $destMsi = Join-Path $releaseDir "UNI-Controls-0.1.0-x64.msi"
