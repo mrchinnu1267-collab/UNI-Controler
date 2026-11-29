@@ -1,0 +1,119 @@
+name: UNI Controls - Secure Windows Build
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      create_release:
+        description: 'Publish as a GitHub Release (draft)'
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  build-windows:
+    name: Build & Package Windows x64 Release
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup Node.js LTS (v22)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Setup Rust Stable (x86_64-pc-windows-msvc)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Rust Dependency Cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install Frontend Dependencies (npm ci)
+        run: npm ci
+
+      - name: Run TypeScript Verification
+        run: npx tsc --noEmit
+
+      - name: Run Frontend Tests
+        run: node src/utils/relativeNavigation.test.mjs
+
+      - name: Run Frontend Production Build
+        run: npm run build
+
+      - name: Run Rust Backend Unit Tests
+        run: cargo test --lib --manifest-path src-tauri/Cargo.toml
+
+      - name: Build Tauri Desktop Release
+        run: npx @tauri-apps/cli build
+        env:
+          CI: true
+
+      - name: Organize Release Artifacts & Generate SHA-256 Checksums
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force -Path "release-artifacts" | Out-Null
+
+          # Collect Standalone Executable
+          if (Test-Path "src-tauri/target/release/uni-controls.exe") {
+            Copy-Item "src-tauri/target/release/uni-controls.exe" -Destination "release-artifacts/uni-controls.exe"
+          }
+
+          # Collect NSIS Installer (.exe)
+          Get-ChildItem -Path "src-tauri/target/release/bundle/nsis/*.exe" -ErrorAction SilentlyContinue | ForEach-Object {
+            Copy-Item $_.FullName -Destination "release-artifacts/$($_.Name)"
+          }
+
+          # Collect MSI Installer (.msi)
+          Get-ChildItem -Path "src-tauri/target/release/bundle/msi/*.msi" -ErrorAction SilentlyContinue | ForEach-Object {
+            Copy-Item $_.FullName -Destination "release-artifacts/$($_.Name)"
+          }
+
+          # Compute SHA-256 for all collected release artifacts
+          $hashes = Get-ChildItem -Path "release-artifacts" -File | ForEach-Object {
+            $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$hash  $($_.Name)"
+          }
+          $hashes | Set-Content -Path "release-artifacts/SHA256SUMS.txt" -Encoding utf8
+
+          Write-Host "=== Generated Release Artifacts & Checksums ==="
+          Get-Content "release-artifacts/SHA256SUMS.txt"
+
+      - name: Upload Artifacts to GitHub Actions
+        uses: actions/upload-artifact@v4
+        with:
+          name: uni-controls-windows-x64-build-${{ github.run_number }}
+          path: release-artifacts/*
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Create GitHub Release (Tags or Manual Trigger)
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.create_release == true)
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-artifacts/*
+          draft: true
+          prerelease: false
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
