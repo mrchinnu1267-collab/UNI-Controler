@@ -16,7 +16,8 @@
         "width": 1080,
         "height": 740,
         "minWidth": 860,
-        "minHeight": 600
+        "minHeight": 600,
+        "url": "index.html"
       }
     ],
     "security": {
