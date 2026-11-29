@@ -63,6 +63,10 @@ if (Test-Path $msiDir) {
     }
 }
 
+# Build Microsoft Store MSIX package
+Write-Host "Building Microsoft Store MSIX package..." -ForegroundColor Cyan
+& (Join-Path $PSScriptRoot "build-msix.ps1")
+
 # Calculate SHA-256 Checksums
 Write-Host "`n2. Calculating SHA-256 Checksums..." -ForegroundColor Yellow
 $checksumFile = Join-Path $releaseDir "SHA256SUMS.txt"
